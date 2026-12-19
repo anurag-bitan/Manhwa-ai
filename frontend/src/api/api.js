@@ -1,6 +1,12 @@
-import { fetchAuthSession } from "aws-amplify/auth";
-import { supabase } from "../lib/supabaseClient";
-
+import { auth } from "../lib/firebaseClient";
+import {
+  DEMO_MODE,
+  DEMO_ONLY_MESSAGE,
+  demoPreviewContext,
+  demoStartTask,
+  demoTaskStatus,
+  isDemoTask,
+} from "../demo/demoMode";
 
 const API_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "");
 
@@ -31,12 +37,13 @@ function errorMessage(payload, status) {
   return `Backend request failed (${status})`;
 }
 
-async function getAccessToken() {
+async function getIdToken() {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new ApiError("Your session expired. Please sign in again.", 401);
+  }
   try {
-    const session = await fetchAuthSession();
-    const accessToken = session.tokens?.accessToken;
-    if (!accessToken) throw new Error("No access token");
-    return accessToken.toString();
+    return await currentUser.getIdToken();
   } catch {
     throw new ApiError("Your session expired. Please sign in again.", 401);
   }
@@ -48,7 +55,7 @@ async function authenticatedFetch(path, options = {}) {
   }
 
   const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${await getAccessToken()}`);
+  headers.set("Authorization", `Bearer ${await getIdToken()}`);
 
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -63,15 +70,44 @@ async function authenticatedFetch(path, options = {}) {
   return payload;
 }
 
-// Create a user-bound upload, send the PDF directly to private storage, then
-// start the backend pipeline. The PDF never passes through the Cloud Run API.
+export const previewManhwaContext = async ({
+  manhwaName,
+  season = "",
+  chapterNumber = "",
+  genre = "",
+}) => {
+  if (!manhwaName?.trim()) {
+    return { context: "", grounded: false, word_count: 0 };
+  }
+  if (DEMO_MODE) return demoPreviewContext({ manhwaName });
+
+  return authenticatedFetch("/context/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      manhwa_name: manhwaName.trim(),
+      season: season.trim(),
+      chapter_number: chapterNumber.trim(),
+      genre: genre.trim(),
+    }),
+  });
+};
+
 export const generateAudioStory = async ({
   file,
   mangaName = "",
   genre = "",
+  season = "",
   chapterNumber = "",
+  seriesContext = "",
   pendingJobId = "",
 }) => {
+  if (DEMO_MODE) {
+    const demoTask = await demoStartTask(file);
+    if (!demoTask) throw new ApiError(DEMO_ONLY_MESSAGE, 400);
+    return demoTask;
+  }
+
   if (pendingJobId) {
     const resumed = await authenticatedFetch(
       `/jobs/${encodeURIComponent(pendingJobId)}/start`,
@@ -80,34 +116,34 @@ export const generateAudioStory = async ({
     return { task_id: resumed.job_id };
   }
 
-  const contentType = file.type || "application/pdf";
   const upload = await authenticatedFetch("/jobs/upload-url", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       filename: file.name,
       size_bytes: file.size,
-      content_type: contentType,
+      content_type: "application/pdf",
       manhwa_name: mangaName,
       genre,
+      season,
       chapter_number: chapterNumber,
+      series_context: seriesContext,
     }),
   });
 
-  let storageResult;
+  let uploadResponse;
   try {
-    storageResult = await supabase.storage
-      .from("pdfs")
-      .uploadToSignedUrl(upload.path, upload.token, file, {
-        contentType,
-        upsert: false,
-      });
+    uploadResponse = await fetch(upload.upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": upload.content_type || "application/pdf" },
+      body: file,
+    });
   } catch {
     throw new ApiError("The PDF upload could not be completed. Please retry.", 502);
   }
-  if (storageResult.error) {
+  if (!uploadResponse.ok) {
     throw new ApiError(
-      storageResult.error.message || "The PDF upload could not be completed.",
+      `The PDF upload could not be completed (${uploadResponse.status}).`,
       502,
     );
   }
@@ -125,8 +161,8 @@ export const generateAudioStory = async ({
   return { task_id: started.job_id };
 };
 
-// Poll a job that belongs to the signed-in Cognito user.
 export const checkTaskStatus = async (taskId) => {
+  if (isDemoTask(taskId)) return demoTaskStatus(taskId);
   const encodedTaskId = encodeURIComponent(taskId);
   const job = await authenticatedFetch(`/jobs/${encodedTaskId}`);
   const status = job.status;
@@ -156,7 +192,8 @@ export const checkTaskStatus = async (taskId) => {
     EXTRACTED: 15,
     PANELS_DETECTED: 30,
     OCR_COMPLETED: 50,
-    CHAPTER_DETECTED: 60,
+    CHAPTER_DETECTED: 55,
+    RESEARCHED: 62,
     SCENE_BUILDING: 70,
     SCRIPT_GENERATING: 80,
   };

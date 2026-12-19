@@ -1,89 +1,63 @@
 const AUTH_ERROR_COPY = {
-  UsernameExistsException: {
+  "auth/email-already-in-use": {
     title: "Account already exists",
     message: "An account already exists for this email. Sign in instead.",
     action: "signIn",
     actionLabel: "Sign in instead",
   },
-  UserNotFoundException: {
+  "auth/user-not-found": {
     title: "No account found",
     message: "We could not find an account for this email. Create one first.",
     action: "signUp",
     actionLabel: "Create account",
   },
-  AliasExistsException: {
-    title: "Email already in use",
-    message:
-      "This email belongs to another account. Sign in to the existing account instead.",
-    action: "signIn",
-    actionLabel: "Sign in instead",
+  "auth/wrong-password": {
+    title: "Incorrect password",
+    message: "The password is not correct. Try again or create an account.",
   },
-  CodeMismatchException: {
-    title: "Incorrect code",
-    message: "That verification code is not correct. Check the email and try again.",
+  "auth/invalid-credential": {
+    title: "Sign-in failed",
+    message: "Email or password is incorrect. Please try again.",
   },
-  ExpiredCodeException: {
-    title: "Code expired",
-    message: "That verification code has expired. Request a new code to continue.",
+  "auth/invalid-email": {
+    title: "Invalid email",
+    message: "Enter a complete email address such as you@example.com.",
   },
-  TooManyRequestsException: {
+  "auth/weak-password": {
+    title: "Weak password",
+    message: "Use at least 6 characters for your password.",
+  },
+  "auth/too-many-requests": {
     title: "Too many attempts",
     message: "Please wait a few minutes before trying again.",
   },
-  LimitExceededException: {
-    title: "Request limit reached",
-    message: "Too many codes were requested. Please wait before requesting another.",
+  "auth/popup-closed-by-user": {
+    title: "Google sign-in cancelled",
+    message: "Google sign-in was closed before it finished. Please try again.",
   },
-  ForbiddenException: {
-    title: "Request blocked",
-    message: "This request was blocked for security reasons. Please try again later.",
-  },
-  NotAuthorizedException: {
-    title: "Sign-in could not be completed",
-    message: "Request a new code and try again.",
-  },
-  PasswordResetRequiredException: {
-    title: "Account action required",
-    message: "This account requires a password reset before it can sign in.",
-  },
-  UserAlreadyAuthenticatedException: {
-    title: "Already signed in",
-    message: "You are already signed in. Refresh the page to continue.",
-  },
-  OAuthSignInException: {
-    title: "Google sign-in did not finish",
-    message: "Google sign-in was cancelled or could not be completed. Please try again.",
-  },
-  OAuthNotConfigured: {
+  "auth/operation-not-allowed": {
     title: "Google sign-in is unavailable",
     message: "Google sign-in has not been configured for this environment yet.",
   },
-  EmailSignInSessionExpired: {
-    title: "Sign-in session expired",
-    message: "Return to the email step and request a new verification code.",
-  },
-  PasswordlessSignUpNotEnabled: {
-    title: "Email sign-up is unavailable",
+  "auth/unauthorized-domain": {
+    title: "Sign-in not allowed on this address",
     message:
-      "Email one-time-password sign-up is not enabled for this Cognito app client.",
+      "This web address is not approved for sign-in. Open the site from its main address and try again.",
+  },
+  "auth/popup-blocked": {
+    title: "Pop-up blocked",
+    message: "Allow pop-ups for this site, then click Continue with Google again.",
   },
 };
 
 export function getAuthErrorName(error) {
-  const value = error?.name || error?.code || error?.__type || "";
-  return String(value).split("#").pop();
+  const value = error?.code || error?.name || "";
+  return String(value);
 }
 
 export function normalizeAuthError(error, options = {}) {
-  const code = getAuthErrorName(error) || "CognitoAuthError";
+  const code = getAuthErrorName(error) || "AuthError";
   const rawMessage = String(error?.message || "");
-
-  if (rawMessage === "password is required to signUp") {
-    return {
-      code: "PasswordlessSignUpNotEnabled",
-      ...AUTH_ERROR_COPY.PasswordlessSignUpNotEnabled,
-    };
-  }
 
   if (/network|failed to fetch|load failed/i.test(rawMessage)) {
     return {
@@ -98,11 +72,13 @@ export function normalizeAuthError(error, options = {}) {
     return { code, ...configured };
   }
 
+  const baseMessage =
+    options.fallbackMessage ||
+    "We could not complete that authentication request. Please try again.";
   return {
     code,
     title: options.fallbackTitle || "Authentication failed",
-    message:
-      options.fallbackMessage ||
-      "We could not complete that authentication request. Please try again.",
+    // Show the Firebase code so unexpected failures can be diagnosed.
+    message: code && code !== "AuthError" ? `${baseMessage} (${code})` : baseMessage,
   };
 }

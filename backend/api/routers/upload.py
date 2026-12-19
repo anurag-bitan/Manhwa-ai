@@ -1,65 +1,35 @@
 import asyncio
 import logging
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from core.auth import AuthenticatedUser, get_current_user
 from core.config import settings
 from core.job_launcher import JobLaunchError, launch_cloud_run_job
 from core.pipeline_state import build_initial_pipeline_state
-from db.supabase_admin import supabase_admin
+from db import database, storage
 
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 logger = logging.getLogger(__name__)
 
+UPLOAD_URL_TTL_SECONDS = 2 * 60 * 60
+PDF_CONTENT_TYPE = "application/pdf"
+
 
 class CreatePdfUploadRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     size_bytes: int = Field(gt=0)
-    content_type: str = Field(default="application/pdf", max_length=100)
+    content_type: str = Field(default=PDF_CONTENT_TYPE, max_length=100)
     manhwa_name: str = Field(default="", max_length=200)
     genre: str = Field(default="", max_length=100)
+    season: str = Field(default="", max_length=50)
     chapter_number: str = Field(default="", max_length=50)
-
-
-def _response_dict(response: object) -> dict:
-    if isinstance(response, dict):
-        return response
-    if hasattr(response, "model_dump"):
-        return response.model_dump()
-    if hasattr(response, "dict"):
-        return response.dict()
-    return {}
-
-
-def _signed_upload_token(response: object) -> str:
-    data = _response_dict(response)
-    token = data.get("token")
-    if token:
-        return str(token)
-
-    signed_url = (
-        data.get("signedURL")
-        or data.get("signedUrl")
-        or data.get("signed_url")
-    )
-    if signed_url:
-        query_token = parse_qs(urlparse(str(signed_url)).query).get("token", [])
-        if query_token:
-            return query_token[0]
-    raise RuntimeError("Supabase did not return a signed-upload token")
-
-
-def _rpc_scalar(response: object) -> object:
-    data = getattr(response, "data", None)
-    if isinstance(data, list):
-        return data[0] if data else ""
-    return data
+    series_context: str = Field(default="", max_length=500)
 
 
 @router.post("/upload-url", status_code=status.HTTP_201_CREATED)
@@ -83,25 +53,24 @@ async def create_pdf_upload(
         file_path,
         manhwa_name=request.manhwa_name,
         genre=request.genre,
+        season=request.season,
         chapter_number=request.chapter_number,
+        series_context=request.series_context,
     )
 
     try:
-        signed_response = supabase_admin.storage.from_("pdfs").create_signed_upload_url(
-            file_path
+        upload_url = storage.signed_upload_url(
+            "pdfs", file_path, PDF_CONTENT_TYPE, UPLOAD_URL_TTL_SECONDS
         )
-        upload_token = _signed_upload_token(signed_response)
-        creation_result = _rpc_scalar(supabase_admin.rpc(
-            "create_processing_upload",
-            {
-                "p_job_id": job_id,
-                "p_cognito_sub": current_user.sub,
-                "p_pdf_storage_path": file_path,
-                "p_state_json": initial_state,
-                "p_max_pending_uploads": settings.max_pending_uploads_per_user,
-                "p_max_pending_uploads_global": settings.max_pending_uploads_global,
-            },
-        ).execute())
+        creation_result = await run_in_threadpool(
+            database.create_processing_upload,
+            job_id=job_id,
+            owner_uid=current_user.sub,
+            pdf_storage_path=file_path,
+            state_json=initial_state,
+            max_pending_uploads=settings.max_pending_uploads_per_user,
+            max_pending_uploads_global=settings.max_pending_uploads_global,
+        )
     except Exception:
         logger.exception("Could not prepare PDF upload for job %s", job_id)
         raise HTTPException(status_code=500, detail="Could not prepare the PDF upload")
@@ -117,9 +86,9 @@ async def create_pdf_upload(
 
     return {
         "job_id": job_id,
-        "path": file_path,
-        "token": upload_token,
-        "expires_in": 7200,
+        "upload_url": upload_url,
+        "content_type": PDF_CONTENT_TYPE,
+        "expires_in": UPLOAD_URL_TTL_SECONDS,
         "max_bytes": settings.max_pdf_bytes,
     }
 
@@ -131,16 +100,13 @@ async def start_job(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     job_id_value = str(job_id)
-    reservation = supabase_admin.rpc(
-        "queue_processing_job",
-        {
-            "p_job_id": job_id_value,
-            "p_cognito_sub": current_user.sub,
-            "p_max_user_starts_30d": settings.max_pipeline_starts_per_user_30d,
-            "p_max_global_starts_30d": settings.max_pipeline_starts_global_30d,
-        },
-    ).execute()
-    reservation_result = _rpc_scalar(reservation)
+    reservation_result = await run_in_threadpool(
+        database.queue_processing_job,
+        job_id=job_id_value,
+        owner_uid=current_user.sub,
+        max_user_starts_30d=settings.max_pipeline_starts_per_user_30d,
+        max_global_starts_30d=settings.max_pipeline_starts_global_30d,
+    )
 
     if reservation_result == "NOT_FOUND":
         raise HTTPException(status_code=404, detail="Job not found")
@@ -170,12 +136,11 @@ async def start_job(
                 "PIPELINE_EXECUTION_MODE must be either local or cloud_run"
             )
     except JobLaunchError:
-        (
-            supabase_admin.table("processing_jobs")
-            .update({"status": "UPLOAD_PENDING", "started_at": None})
-            .eq("id", job_id_value)
-            .eq("status", "QUEUED")
-            .execute()
+        await run_in_threadpool(
+            database.update_job,
+            job_id_value,
+            {"status": "UPLOAD_PENDING", "started_at": None},
+            only_if_status="QUEUED",
         )
         logger.exception("Could not launch pipeline job %s", job_id_value)
         raise HTTPException(status_code=503, detail="Processing could not be started. Please retry.")

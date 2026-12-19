@@ -1,4 +1,5 @@
 import * as Mp4Muxer from 'mp4-muxer';
+import { demoGenerateVideo, isDemoVideoRequest } from '../demo/demoMode';
 
 // =====================================================================
 // Constants (Optimized for Speed & Stability)
@@ -164,6 +165,11 @@ export async function generateVideoFromScenes({
 }) {
   const log = (msg) => { console.log(msg); if (onLog) onLog(msg); };
 
+  // Demo build: play back the stored video instead of rendering.
+  if (isDemoVideoRequest(audioUrl)) {
+    return demoGenerateVideo({ audioUrl, scenes, onProgress, onLog: log });
+  }
+
   try {
     log('[WebCodecs] Starting optimized generation...');
 
@@ -213,10 +219,17 @@ export async function generateVideoFromScenes({
     }
     
     let renderedFrames = 0;
-    
-    // 2. Render Loop (Optimized)
-    for (let i = 0; i < scenes.length; i++) {
-      const scene = scenes[i];
+    // The backend lays every panel on one continuous timeline that matches the
+    // audio track. Each panel is drawn until its end_time on that shared clock,
+    // so rounding never accumulates and gaps are filled instead of skipped.
+    const ordered = [...scenes].sort(
+      (a, b) => (Number(a.start_time) || 0) - (Number(b.start_time) || 0),
+    );
+    const audioEndFrame = audioBuffer ? Math.ceil(audioBuffer.duration * FPS) : 0;
+
+    // 2. Render Loop
+    for (let i = 0; i < ordered.length; i++) {
+      const scene = ordered[i];
       let imgIdx = scene.image_page_index ?? (i % imageBitmaps.length);
       if (typeof imgIdx !== 'number' || isNaN(imgIdx)) imgIdx = i % imageBitmaps.length;
       imgIdx = Math.min(imgIdx, imageBitmaps.length - 1);
@@ -224,19 +237,20 @@ export async function generateVideoFromScenes({
       const img = imageBitmaps[imgIdx];
       const crop = normalizeCrop(img, scene.panel_bbox);
       const effectType = scene.animation_type || determineEffectType(crop);
-      const fallbackStart = renderedFrames / FPS;
-      const startTime = Number.isFinite(Number(scene.start_time))
-        ? Number(scene.start_time)
-        : fallbackStart;
-      const durationSec = Number(scene.duration) > 0 ? Number(scene.duration) : 3.0;
-      const endTime = Number.isFinite(Number(scene.end_time))
-        ? Number(scene.end_time)
-        : startTime + durationSec;
-      const startFrame = Math.max(renderedFrames, Math.round(startTime * FPS));
-      const endFrame = Math.max(startFrame + 1, Math.round(endTime * FPS));
-      const totalFrames = endFrame - startFrame;
 
-      log(`[Render] Scene ${i + 1}/${scenes.length}: ${durationSec}s (${totalFrames} frames)`);
+      const durationSec = Number(scene.duration) > 0 ? Number(scene.duration) : 3.0;
+      const startSec = Number.isFinite(Number(scene.start_time))
+        ? Number(scene.start_time)
+        : renderedFrames / FPS;
+      const endSec = Number.isFinite(Number(scene.end_time))
+        ? Number(scene.end_time)
+        : startSec + durationSec;
+      let endFrame = Math.round(endSec * FPS);
+      // The last panel stays up until the audio ends.
+      if (i === ordered.length - 1) endFrame = Math.max(endFrame, audioEndFrame);
+      const totalFrames = Math.max(1, endFrame - renderedFrames);
+
+      log(`[Render] Scene ${i + 1}/${ordered.length}: ${(totalFrames / FPS).toFixed(2)}s (${totalFrames} frames)`);
 
       for (let frame = 0; frame < totalFrames; frame++) {
         const progress = frame / totalFrames;
@@ -245,26 +259,29 @@ export async function generateVideoFromScenes({
 
         const videoFrame = new VideoFrame(canvas, {
           timestamp: (renderedFrames * 1_000_000) / FPS,
-          duration: 1000000 / FPS 
+          duration: 1000000 / FPS
         });
 
-        // ⚡ FIX 2: Prevent "Codec reclaimed" by pausing if queue is full
-        if (videoEncoder.encodeQueueSize > 5) {
-           await new Promise(r => setTimeout(r, 5));
+        // Back-pressure: wait until the encoder catches up. Without this the
+        // loop races ahead, every frame waits in memory (GBs for a long video)
+        // and all the encoding happens in flush(), which looks like a freeze.
+        while (videoEncoder.encodeQueueSize > 8) {
+          await new Promise(r => setTimeout(r, 5));
         }
 
-        videoEncoder.encode(videoFrame, { keyFrame: frame % 60 === 0 });
+        // Key frame at every panel change and every 2 s, so seeking stays exact.
+        videoEncoder.encode(videoFrame, { keyFrame: frame === 0 || frame % (FPS * 2) === 0 });
         videoFrame.close();
 
         renderedFrames += 1;
-        
-        // ⚡ FIX 3: Critical yield to Main Thread to prevent browser hang
+
+        // Yield to the main thread to keep the page responsive
         if (frame % 10 === 0) {
            await new Promise(r => setTimeout(r, 0));
         }
       }
-      
-      if (onProgress) onProgress(((i+1) / scenes.length) * 80);
+
+      if (onProgress) onProgress(((i + 1) / ordered.length) * 80);
     }
 
     // 3. Audio Encoding

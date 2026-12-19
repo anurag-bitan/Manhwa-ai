@@ -5,6 +5,4 @@
 __pycache__/
 *.py[cod]
 tests/
-filetree.md
 docker-compose.yml
-yolov8n.pt

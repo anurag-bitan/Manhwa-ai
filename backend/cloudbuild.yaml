@@ -1,5 +1,5 @@
 substitutions:
-  _REGION: europe-north1
+  _REGION: europe-west1
   _REPOSITORY: manhwa
 
 steps:

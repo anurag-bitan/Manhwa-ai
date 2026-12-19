@@ -1,14 +1,52 @@
+# Local development services: PostgreSQL (database) and SeaweedFS (S3-compatible
+# file storage). Run the API itself from backend/.venv (see CLAUDE.md).
+# These passwords are for local development only.
 services:
-  api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: manhwa-backend-local
-    env_file:
-      - .env
+  postgres:
+    image: postgres:16-alpine
     environment:
-      - PIPELINE_EXECUTION_MODE=local
-    restart: unless-stopped
-    command: uvicorn main:app --host 0.0.0.0 --port 8000
+      POSTGRES_USER: manhwa
+      POSTGRES_PASSWORD: manhwa
+      POSTGRES_DB: manhwa
     ports:
-      - "8000:8000"
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Runs only when the data volume is created for the first time.
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U manhwa -d manhwa"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # S3-compatible file storage (stands in for Cloudflare R2 locally).
+  storage:
+    image: chrislusf/seaweedfs:latest
+    command: >
+      server -dir=/data -ip=storage -ip.bind=0.0.0.0
+      -s3 -s3.port=9000 -s3.config=/etc/seaweedfs/s3.json -s3.allowedOrigins=*
+    ports:
+      - "9000:9000"   # S3 API
+    volumes:
+      - storage-data:/data
+      - ./dev/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    restart: unless-stopped
+
+  # Creates the private bucket once, then exits.
+  storage-init:
+    image: chrislusf/seaweedfs:latest
+    depends_on:
+      - storage
+    entrypoint: >
+      /bin/sh -c "
+      until echo 's3.bucket.list' | weed shell -master=storage:9333 >/dev/null 2>&1; do sleep 2; done;
+      echo 's3.bucket.create -name manhwa' | weed shell -master=storage:9333;
+      echo 'bucket ready';
+      "
+    restart: "no"
+
+volumes:
+  postgres-data:
+  storage-data:

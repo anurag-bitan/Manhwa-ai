@@ -1,5 +1,4 @@
-from db.supabase_admin import supabase_admin
-from storage3.exceptions import StorageApiError
+from db import storage
 import pypdfium2 as pdfium
 from PIL import Image
 import io
@@ -133,7 +132,7 @@ def _find_spine_gap(img, search_ratio=0.2, min_gap_width=15):
 # Synchronous processing functions used by one Cloud Run Job execution
 # -------------------------------------------------------------------
 def extract_pages(pdf_storage_path: str, job_id: str):
-    pdf_bytes = supabase_admin.storage.from_("pdfs").download(pdf_storage_path)
+    pdf_bytes = storage.download("pdfs", pdf_storage_path)
     pdf = pdfium.PdfDocument(pdf_bytes)
 
     page_data_list = []
@@ -142,22 +141,13 @@ def extract_pages(pdf_storage_path: str, job_id: str):
         bitmap = page.render(scale=2)
         pil_image = bitmap.to_pil()
 
+        # JPEG keeps pages roughly 5-10x smaller than PNG.
         img_byte_arr = io.BytesIO()
-        pil_image.save(img_byte_arr, format="PNG")
+        pil_image.convert("RGB").save(img_byte_arr, format="JPEG", quality=90)
         img_bytes = img_byte_arr.getvalue()
 
-        storage_path = f"{job_id}/pages/page_{page_num:04d}.png"
-        try:
-            supabase_admin.storage.from_("pages").upload(
-                path=storage_path,
-                file=img_bytes,
-                file_options={"content-type": "image/png"}
-            )
-        except StorageApiError as e:
-            if "Duplicate" in str(e) or "409" in str(e):
-                print(f"Page {page_num} already exists, skipping upload.")
-            else:
-                raise
+        storage_path = f"{job_id}/pages/page_{page_num:04d}.jpg"
+        storage.upload("pages", storage_path, img_bytes, "image/jpeg")
         # Persist object paths, not public URLs. The authenticated assets route
         # creates short-lived signed URLs after confirming job ownership.
         page_data_list.append({"path": storage_path})
@@ -168,7 +158,7 @@ def extract_pages(pdf_storage_path: str, job_id: str):
 
 def detect_panels(page_path: str, page_number: int):
     """Detect panels on any page layout (single, spread, partial spread)."""
-    img_bytes = supabase_admin.storage.from_("pages").download(page_path)
+    img_bytes = storage.download("pages", page_path)
     pil_img = Image.open(io.BytesIO(img_bytes)).convert('L')
     img = np.array(pil_img)
 
@@ -213,7 +203,7 @@ def detect_panels(page_path: str, page_number: int):
 def crop_and_ocr(panel_data: dict, panel_index: int):
     """Crop a panel and run OCR, returning extracted text."""
     page_path = panel_data["page_path"]
-    img_bytes = supabase_admin.storage.from_("pages").download(page_path)
+    img_bytes = storage.download("pages", page_path)
     page_img = Image.open(io.BytesIO(img_bytes))
 
     x1, y1, x2, y2 = panel_data["bbox"]

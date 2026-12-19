@@ -1,6 +1,3 @@
-# Local source backup; the deployable app lives in the root frontend/backend.
-/manhwa-video/
-
 # Python
 **/__pycache__/
 *.py[cod]
@@ -10,10 +7,11 @@
 .env
 .env.*
 !.env.example
+!.env.demo
 *.pem
 *.key
-/backend/deploy/*.env.yaml
-!/backend/deploy/*.env.yaml.example
+/deploy/*.env.yaml
+!/deploy/*.env.yaml.example
 
 # Frontend build output
 node_modules/
@@ -25,3 +23,12 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# Local-only files (kept on disk, never published)
+_samples/
+CLAUDE.md
+.claude/
+.firebase/
+# Personal deploy helpers and notes (contain account details)
+/deploy/*.ps1
+/docs/MANHWA_AI_GCP_PROJECT.md

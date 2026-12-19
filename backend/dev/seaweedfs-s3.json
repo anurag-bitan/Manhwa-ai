@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "manhwa-local",
+      "credentials": [
+        {
+          "accessKey": "manhwa-local",
+          "secretKey": "manhwa-local-secret"
+        }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
