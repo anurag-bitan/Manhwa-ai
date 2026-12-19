@@ -2,7 +2,7 @@
 
 Turn a manhwa (Korean webtoon) chapter PDF into a **Hindi-narrated video**: upload one file, get back an MP4 with an emotional voice-over that stays in sync with every panel.
 
-**Live demo:** https://manhwa-ai-509114.web.app — sign in, then upload *Solo Leveling – Chapter 0* to watch the full flow. The public demo replays one pre-processed chapter (see [Demo mode](#demo-mode)); the full pipeline runs locally.
+**Live:** https://manhwa-ai-509114.web.app — sign in and upload a chapter PDF. *Solo Leveling – Chapter 0* plays instantly from a cache (see [Demo mode](#demo-mode)); any other chapter runs the full pipeline on Cloud Run (about 3 minutes).
 
 ---
 
@@ -105,7 +105,7 @@ Backend settings live in `backend/core/config.py` and are read from `backend/.en
 
 ## Demo mode
 
-`npm run build:demo` builds a version of the website that needs **no backend**. Uploading the cached chapter (matched by its SHA-256) replays the real processing stages with timed steps, then plays the stored video. Any other PDF gets a friendly message. Sign-in is still real Firebase.
+The live site is built with `npm run build:demo`. Uploading a cached chapter (matched by size and SHA-256) replays the real processing stages with timed steps, then plays the stored video, with no backend work or quota used. Any other PDF goes to the real backend set in `VITE_API_BASE_URL`; without one, it gets a friendly "only the sample is cached" message. Sign-in is always real Firebase.
 
 ## Deployment
 
@@ -113,11 +113,30 @@ Every push to `main` that touches the website rebuilds the demo and deploys it t
 
 Manual deploy: `cd frontend && npm run deploy:demo`.
 
-The backend is designed for Cloud Run (API service + one Job execution per chapter) with Neon and Cloudflare R2; see `docs/GCP_DEPLOYMENT.md` and the templates in `deploy/`.
+**Backend** (Google Cloud, `europe-west1`):
+
+| Part | Service |
+| --- | --- |
+| API | Cloud Run service `manhwa-api` (1 vCPU, 512 MiB, scales 0 to 1) |
+| Pipeline | Cloud Run Job `manhwa-pipeline` (2 vCPU, 4 GiB), one execution per chapter |
+| Database | Neon (PostgreSQL, Frankfurt) |
+| Files | Cloudflare R2 bucket with CORS for the site's origins |
+| Secrets | Secret Manager: `database-url`, `r2-secret-access-key`, `gemini-api-key` |
+
+Build and deploy from `backend/`:
+
+```bash
+gcloud builds submit --config cloudbuild.yaml --substitutions=_REGION=europe-west1,_REPOSITORY=manhwa .
+gcloud run jobs update manhwa-pipeline --image europe-west1-docker.pkg.dev/<project>/manhwa/manhwa-worker:latest --region europe-west1
+gcloud run deploy manhwa-api --image europe-west1-docker.pkg.dev/<project>/manhwa/manhwa-api:latest --region europe-west1
+```
+
+Settings come from `deploy/api.env.yaml` and `deploy/worker.env.yaml` (copy the `.example` files). Use a Gemini key from a Google Cloud project **without** billing: a key from a billed project switches to prepaid AI Studio credits.
+
+**Worker image note:** PaddlePaddle 2.6 bundles its own zlib, so the image loads Python's `zlib` at interpreter start (a `.pth` file) and pins `pyclipper==1.3.0.post6`; otherwise OCR crashes on Linux.
 
 ## Roadmap
 
-- Deploy the backend to Cloud Run with Neon and R2.
 - A queue with parallel workers instead of one job at a time.
 - Cache results by PDF hash; clean up old files automatically.
 - A learned panel detector for art that runs edge to edge.

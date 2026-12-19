@@ -1,8 +1,9 @@
-// Demo mode (VITE_DEMO_MODE=true): the website works without any backend.
-// Chapters listed here were processed once ahead of time; their results live
-// in public/demo/. Uploading one of these exact PDFs replays the normal
-// progress steps with timed waits, then shows the stored video. Nothing is
-// uploaded, processed or rendered.
+// Demo mode (VITE_DEMO_MODE=true). Chapters listed here were processed once
+// ahead of time; their results live in public/demo/. Uploading one of these
+// exact PDFs replays the normal progress steps with timed waits, then shows the
+// stored video: nothing is uploaded, processed or rendered. Any other PDF goes
+// to the real backend when VITE_API_BASE_URL is set; without it, the site
+// shows DEMO_ONLY_MESSAGE.
 
 export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
 

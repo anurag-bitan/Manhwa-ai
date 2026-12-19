@@ -79,7 +79,12 @@ export const previewManhwaContext = async ({
   if (!manhwaName?.trim()) {
     return { context: "", grounded: false, word_count: 0 };
   }
-  if (DEMO_MODE) return demoPreviewContext({ manhwaName });
+  // Demo build: cached chapters answer from the cache; anything else uses the
+  // real backend when one is configured.
+  if (DEMO_MODE) {
+    const cached = await demoPreviewContext({ manhwaName });
+    if (cached.context || !API_URL) return cached;
+  }
 
   return authenticatedFetch("/context/preview", {
     method: "POST",
@@ -102,10 +107,10 @@ export const generateAudioStory = async ({
   seriesContext = "",
   pendingJobId = "",
 }) => {
-  if (DEMO_MODE) {
+  if (DEMO_MODE && !pendingJobId) {
     const demoTask = await demoStartTask(file);
-    if (!demoTask) throw new ApiError(DEMO_ONLY_MESSAGE, 400);
-    return demoTask;
+    if (demoTask) return demoTask;
+    if (!API_URL) throw new ApiError(DEMO_ONLY_MESSAGE, 400);
   }
 
   if (pendingJobId) {

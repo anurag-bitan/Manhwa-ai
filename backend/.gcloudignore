@@ -1,0 +1,9 @@
+# Files Cloud Build does not need (keeps the upload small and secrets local).
+.gcloudignore
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+dev/

@@ -59,5 +59,43 @@ class TrimSilenceTests(unittest.TestCase):
         self.assertEqual(len(trim_silence(silent)), 500)
 
 
+
+class EdgeResilienceTests(unittest.TestCase):
+    def test_speakable_text_drops_symbols_keeps_hindi(self):
+        from core.voice import speakable_text
+        self.assertEqual(speakable_text("धड़ाम! 💥 “गेट्स”"), "धड़ाम! गेट्स")
+        self.assertEqual(speakable_text("★★★"), "")
+
+    def test_one_unspeakable_line_is_skipped_not_fatal(self):
+        from unittest.mock import patch
+        import core.voice as voice
+
+        async def fake_once(text, prosody):
+            if "bad" in text:
+                raise RuntimeError("no audio")
+            return tone(500)
+
+        items = [{"segment_id": f"s{i}", "narration_text": "ok line", "emotion": "neutral"} for i in range(3)]
+        items.append({"segment_id": "s3", "narration_text": "bad line", "emotion": "neutral"})
+        with patch.object(voice, "_edge_once", fake_once), patch.object(voice.asyncio, "sleep", return_value=None):
+            clips = voice._synthesize_edge(items)
+        self.assertEqual(sorted(clips), ["s0", "s1", "s2"])
+
+    def test_mostly_failing_lines_raise(self):
+        from unittest.mock import patch
+        import core.voice as voice
+
+        async def always_fail(text, prosody):
+            raise RuntimeError("no audio")
+
+        async def no_wait(*_):
+            return None
+
+        items = [{"segment_id": f"s{i}", "narration_text": "line", "emotion": "neutral"} for i in range(3)]
+        with patch.object(voice, "_edge_once", always_fail), patch.object(voice.asyncio, "sleep", no_wait):
+            with self.assertRaises(RuntimeError):
+                voice._synthesize_edge(items)
+
+
 if __name__ == "__main__":
     unittest.main()

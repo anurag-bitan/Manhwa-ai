@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import re
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -62,18 +64,53 @@ def _gemini_clip(item: dict[str, Any]) -> AudioSegment:
     return AudioSegment(data=pcm, sample_width=2, frame_rate=24000, channels=1)
 
 
-async def _edge_clip(item: dict[str, Any]) -> AudioSegment:
+def speakable_text(text: str) -> str:
+    """Keep only what a Hindi voice can read: letters (any script), digits,
+    spaces and basic punctuation. Emojis, symbols and odd quote marks can make
+    Edge TTS return no audio at all."""
+    kept = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N") or ch.isspace() or ch in ".,!?;:'-\u0964\u0965":
+            kept.append(ch)
+        else:
+            kept.append(" ")
+    cleaned = re.sub(r"\s+", " ", "".join(kept)).strip()
+    return cleaned
+
+
+async def _edge_once(text: str, prosody: dict[str, str]) -> AudioSegment:
     import edge_tts
 
-    prosody = EDGE_PROSODY.get(item.get("emotion", "neutral"), EDGE_PROSODY["neutral"])
-    communicate = edge_tts.Communicate(
-        item["narration_text"], settings.tts_edge_voice, **prosody
-    )
+    communicate = edge_tts.Communicate(text, settings.tts_edge_voice, **prosody)
     buffer = io.BytesIO()
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             buffer.write(chunk["data"])
     return AudioSegment.from_file(io.BytesIO(buffer.getvalue()), format="mp3")
+
+
+async def _edge_clip(item: dict[str, Any]) -> AudioSegment | None:
+    """One line of speech. Tries the text as written (twice), then a cleaned
+    version; returns None if Edge still sends no audio, so one unspeakable line
+    leaves its panel silent instead of failing the job."""
+    prosody = EDGE_PROSODY.get(item.get("emotion", "neutral"), EDGE_PROSODY["neutral"])
+    text = item["narration_text"]
+    attempts = [text, text, speakable_text(text)]
+    last_error: Exception | None = None
+    for attempt, candidate in enumerate(attempts):
+        if not candidate:
+            continue
+        try:
+            return await _edge_once(candidate, prosody)
+        except Exception as exc:
+            last_error = exc
+            await asyncio.sleep(1 + attempt)
+    logger.warning(
+        "Edge TTS gave no audio for %s (%s); leaving that panel silent",
+        item.get("segment_id"), str(last_error)[:120],
+    )
+    return None
 
 
 def _synthesize_gemini(items: list[dict[str, Any]]) -> dict[str, AudioSegment]:
@@ -96,17 +133,21 @@ def _synthesize_gemini(items: list[dict[str, Any]]) -> dict[str, AudioSegment]:
 
 
 def _synthesize_edge(items: list[dict[str, Any]]) -> dict[str, AudioSegment]:
-    async def run() -> list[AudioSegment]:
+    async def run() -> list[AudioSegment | None]:
         semaphore = asyncio.Semaphore(max(1, settings.tts_concurrency))
 
-        async def one(item: dict[str, Any]) -> AudioSegment:
+        async def one(item: dict[str, Any]) -> AudioSegment | None:
             async with semaphore:
                 return await _edge_clip(item)
 
         return await asyncio.gather(*(one(item) for item in items))
 
     clips = asyncio.run(run())
-    return {item["segment_id"]: clip for item, clip in zip(items, clips)}
+    missing = sum(1 for clip in clips if clip is None)
+    if missing * 2 > len(items):
+        # Most lines failing means the service itself is down, not bad text.
+        raise RuntimeError(f"Edge TTS returned no audio for {missing} of {len(items)} lines")
+    return {item["segment_id"]: clip for item, clip in zip(items, clips) if clip is not None}
 
 
 def synthesize_clips(items: list[dict[str, Any]]) -> tuple[dict[str, AudioSegment], str]:
